@@ -48,7 +48,7 @@ flowchart LR
     end
 
     subgraph LOAD
-        E --> H[(historico_parquet/<br/>aeropuerto=IATA/fecha=AAAA-MM-DD/<br/>datos.parquet)]
+        E --> H[(historico_parquet/<br/>aeropuerto=IATA/anio=AAAA/mes=MM/dia=DD/<br/>datos.parquet)]
         G --> I[(estado_actual/IATA.pkl)]
     end
 
@@ -71,7 +71,7 @@ flowchart LR
 - Trata `NaN`/`NaT` como iguales entre sí en la comparación — sin este detalle, dos vuelos sin hora estimada todavía generarían un "cambio" falso en cada ejecución.
 
 ### Load
-- Escribe **solo las filas de cambio** en el histórico, ahora almacenado en **Parquet particionado al estilo Hive**: `data/historico_parquet/aeropuerto=<IATA>/fecha=<AAAA-MM-DD>/datos.parquet`.
+- Escribe **solo las filas de cambio** en el histórico, ahora almacenado en **Parquet particionado al estilo Hive**: `data/historico_parquet/aeropuerto=<IATA>/anio=<AAAA>/mes=<MM>/dia=<DD>/datos.parquet`.
 - Para evitar generar miles de archivos diminutos (que acaban rompiendo repositorios Git y sistemas de archivos), cada ejecución **consolida la partición del día**: lee el `datos.parquet` existente (si lo hay), concatena las filas nuevas y sobrescribe el archivo. Si no hay cambios, no se toca ninguna partición.
 - Sobrescribe la "foto completa" de cada aeropuerto en `data/estado_actual/<IATA>.pkl` (formato *pickle* para conservar tipos `datetime` exactos entre ejecuciones), que sirve de punto de comparación para la siguiente ejecución del Transform.
 
@@ -127,7 +127,7 @@ Los filtros (periodo, aeropuertos, métrica) viven en la URL, así que cualquier
 | Cliente HTTP | **requests** (con reintentos manuales) |
 | Orquestación / *scheduling* | **GitHub Actions** (`repository_dispatch` / `workflow_dispatch` en cron externo) |
 | Persistencia de estado | **Pickle** (`estado_actual/*.pkl`) por aeropuerto |
-| Almacén de histórico | **Parquet particionado** al estilo Hive (`aeropuerto=IATA/fecha=AAAA-MM-DD/datos.parquet`) vía **pyarrow** |
+| Almacén de histórico | **Parquet particionado** al estilo Hive (`aeropuerto=IATA/anio=AAAA/mes=MM/dia=DD/datos.parquet`) vía **pyarrow** |
 | Control de versiones de los datos | **Git** — cada ejecución hace commit de `data/` si hubo cambios |
 | API de la web | **FastAPI** + **DuckDB** (consultas en memoria sobre los Parquet) + **Pydantic** |
 | Frontend de la web | **React** + **TypeScript** + **Vite**, **ECharts**, **MapLibre GL**, **deck.gl**, **Mantine**, **TanStack Query** |
@@ -139,15 +139,21 @@ Los filtros (periodo, aeropuertos, métrica) viven en la URL, así que cualquier
 
 ## 🗃️ Modelo de datos y calidad
 
-**`data/historico_parquet/`** — histórico incremental de cambios, particionado por `aeropuerto` y `fecha` (una fila por evento detectado):
+**`data/historico_parquet/`** — histórico incremental de cambios, particionado por `aeropuerto`, año, mes y día (una fila por evento detectado):
 
 ```
 data/historico_parquet/
 ├── aeropuerto=MAD/
-│   ├── fecha=2026-09-14/datos.parquet
-│   └── fecha=2026-09-15/datos.parquet
+│   └── anio=2026/
+│       ├── mes=09/
+│       │   ├── dia=15/datos.parquet
+│       │   └── dia=16/datos.parquet
+│       └── mes=10/
+│           └── dia=01/datos.parquet
 ├── aeropuerto=BCN/
-│   └── fecha=2026-09-14/datos.parquet
+│   └── anio=2026/
+│       └── mes=09/
+│           └── dia=15/datos.parquet
 ...
 ```
 
@@ -162,18 +168,24 @@ data/historico_parquet/
 | `terminal`, `puerta`, `mostrador`, `tipo_aeronave` | str | Detalles operativos |
 | `detectado_en` | datetime | Instante en que el pipeline detectó el cambio |
 
-El particionado por `aeropuerto`/`fecha` permite leer solo lo necesario, en vez de cargar el histórico completo en memoria:
+El particionado por `aeropuerto`/año/mes/día permite leer solo lo necesario, en vez de cargar el histórico completo en memoria:
 
 ```python
 import duckdb
 import pandas as pd
 
 # Solo el histórico de Sevilla del 1 de octubre de 2026
-df = pd.read_parquet("data/historico_parquet/aeropuerto=SVQ/fecha=2026-10-01/datos.parquet")
+df = pd.read_parquet("data/historico_parquet/aeropuerto=SVQ/anio=2026/mes=10/dia=01/datos.parquet")
+
+# Todo octubre de 2026 en Sevilla
+df_mes = duckdb.sql("""
+    SELECT * FROM read_parquet('data/historico_parquet/aeropuerto=SVQ/anio=2026/mes=10/*/datos.parquet',
+                               hive_partitioning = false, union_by_name = true)
+""").df()
 
 # Todo el histórico disponible (todas las particiones)
 df_todo = duckdb.sql("""
-    SELECT * FROM read_parquet('data/historico_parquet/*/*/datos.parquet',
+    SELECT * FROM read_parquet('data/historico_parquet/*/*/*/*/datos.parquet',
                                hive_partitioning = false, union_by_name = true)
 """).df()
 ```

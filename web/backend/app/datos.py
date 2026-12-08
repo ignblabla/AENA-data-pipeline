@@ -20,7 +20,8 @@ con los que llega la API de AENA ('', 'null', 'null-null', '-').
 
 Notas sobre la lectura:
 - hive_partitioning=false: la columna "aeropuerto" ya viene dentro de cada
-  archivo y choca con la partición aeropuerto=XXX de la ruta.
+  archivo y choca con la partición aeropuerto=XXX de la ruta (y anio/mes/dia
+  no hacen falta: la fecha ya está en las columnas de cada fila).
 - union_by_name=true: algunos archivos guardan "puerta" como string y otros
   como large_string.
 
@@ -45,10 +46,13 @@ from app.catalogo import ESTADOS
 
 logger = logging.getLogger(__name__)
 
+# aeropuerto=<IATA>/anio=<AAAA>/mes=<MM>/dia=<DD>/datos.parquet
+PATRON_HISTORICO = "*/*/*/*/datos.parquet"
+
 
 def _archivos() -> list[Path]:
     return [
-        *config.HISTORICO_DIR.glob("*/*/datos.parquet"),
+        *config.HISTORICO_DIR.glob(PATRON_HISTORICO),
         *config.ESTADO_ACTUAL_DIR.glob("*.pkl"),
         config.AEROPUERTOS_MUNDO_CSV,
     ]
@@ -69,7 +73,7 @@ def _cargar_estado_actual() -> pd.DataFrame | None:
 def _construir() -> duckdb.DuckDBPyConnection:
     con = duckdb.connect(":memory:")
     con.execute("SET enable_progress_bar = false")
-    patron = (config.HISTORICO_DIR / "*" / "*" / "datos.parquet").as_posix()
+    patron = (config.HISTORICO_DIR / PATRON_HISTORICO).as_posix()
 
     con.execute("CREATE MACRO limpio(x) AS CASE WHEN trim(x) IN ('', 'null', 'null-null', '-') THEN NULL ELSE trim(x) END")
 

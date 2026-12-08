@@ -68,7 +68,8 @@ EVENTOS = {
 }
 
 for (aeropuerto, fecha), filas in EVENTOS.items():
-    destino = _TMP / "historico" / f"aeropuerto={aeropuerto}" / f"fecha={fecha}"
+    anio, mes, dia = fecha.split("-")
+    destino = _TMP / "historico" / f"aeropuerto={aeropuerto}" / f"anio={anio}" / f"mes={mes}" / f"dia={dia}"
     destino.mkdir(parents=True)
     tabla = pa.Table.from_pandas(pd.DataFrame(filas), preserve_index=False)
     if aeropuerto == "BCN":

@@ -8,10 +8,11 @@ Responsabilidades:
 1. Persistir el "estado actual" de CADA aeropuerto por separado en disco.
 2. Añadir al histórico SOLO las filas nuevas o cambiadas. 
    El histórico se guarda ahora en formato Parquet particionado al estilo Hive:
-   data/historico_parquet/aeropuerto=<IATA>/fecha=<AAAA-MM-DD>/datos.parquet
+   data/historico_parquet/aeropuerto=<IATA>/anio=<AAAA>/mes=<MM>/dia=<DD>/datos.parquet
 """
 
 import logging
+import shutil
 from pathlib import Path
 
 import pandas as pd
@@ -57,6 +58,53 @@ def guardar_estado_actual(airport_code: str, df_estado_actualizado: pd.DataFrame
 
 # --- Histórico de cambios en formato Parquet Particionado -----------------
 
+def ruta_particion(airport_code: str, fecha: str) -> Path:
+    """Carpeta de la partición de un aeropuerto y un día (fecha en formato AAAA-MM-DD)."""
+    anio, mes, dia = fecha.split("-")
+    return HISTORICO_DIR / f"aeropuerto={airport_code}" / f"anio={anio}" / f"mes={mes}" / f"dia={dia}"
+
+
+def migrar_particiones_antiguas() -> int:
+    """
+    Pasa las particiones del formato antiguo (aeropuerto=<IATA>/fecha=<AAAA-MM-DD>/)
+    al actual (aeropuerto=<IATA>/anio=<AAAA>/mes=<MM>/dia=<DD>/).
+
+    Se ejecuta en cada Load: así, si una ejecución que arrancó con el código anterior
+    llega a escribir en una ruta antigua, la siguiente la corrige. Si el día ya existe
+    en la ruta nueva, se fusionan los dos archivos descartando filas duplicadas.
+    Devuelve el número de particiones migradas.
+    """
+    migradas = 0
+    for dir_antiguo in sorted(HISTORICO_DIR.glob("aeropuerto=*/fecha=*")):
+        archivo_antiguo = dir_antiguo / "datos.parquet"
+        if not archivo_antiguo.exists():
+            shutil.rmtree(dir_antiguo, ignore_errors=True)
+            continue
+
+        airport_code = dir_antiguo.parent.name.removeprefix("aeropuerto=")
+        fecha = dir_antiguo.name.removeprefix("fecha=")
+        dir_nuevo = ruta_particion(airport_code, fecha)
+        archivo_nuevo = dir_nuevo / "datos.parquet"
+        dir_nuevo.mkdir(parents=True, exist_ok=True)
+
+        if archivo_nuevo.exists():
+            df = pd.concat(
+                [pd.read_parquet(archivo_nuevo), pd.read_parquet(archivo_antiguo)], ignore_index=True
+            ).drop_duplicates(ignore_index=True)
+            df.to_parquet(archivo_nuevo, index=False, engine="pyarrow")
+            archivo_antiguo.unlink()
+        else:
+            # Se mueve tal cual (sin reescribirlo), para que Git lo vea como un renombrado
+            archivo_antiguo.replace(archivo_nuevo)
+
+        shutil.rmtree(dir_antiguo, ignore_errors=True)
+        migradas += 1
+
+    if migradas:
+        logger.info("Migradas %d partición(es) del formato fecha= al formato anio=/mes=/dia=.", migradas)
+    return migradas
+
+
 def guardar_cambios_en_historico(df_cambios: pd.DataFrame) -> None:
     """
     Guarda las filas de df_cambios en data/historico_parquet/ particionado por 
@@ -79,7 +127,7 @@ def guardar_cambios_en_historico(df_cambios: pd.DataFrame) -> None:
 
     # Agrupamos por día (normalmente será solo 1 grupo, salvo a medianoche)
     for fecha, df_dia in df_cambios.groupby("fecha_particion"):
-        dir_particion = HISTORICO_DIR / f"aeropuerto={airport_code}" / f"fecha={fecha}"
+        dir_particion = ruta_particion(airport_code, fecha)
         dir_particion.mkdir(parents=True, exist_ok=True)
         
         archivo_parquet = dir_particion / "datos.parquet"
@@ -113,6 +161,8 @@ def run_load(airport_code: str, df_cambios: pd.DataFrame, df_estado_actualizado:
 def run_load_todos(
     resultados_transform: dict[str, tuple[pd.DataFrame, pd.DataFrame, Path] | None],
 ) -> None:
+    migrar_particiones_antiguas()
+
     procesados = 0
     for codigo, resultado in resultados_transform.items():
         if resultado is None:
